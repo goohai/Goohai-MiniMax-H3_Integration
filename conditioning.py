@@ -145,19 +145,27 @@ def _assert_sentinel_is_ignored_by_packed_layout() -> None:
 def assert_hybrid_layout_contract() -> str:
     """Return the live Hybrid packing policy, or fail if it cannot be used safely.
 
-    RH / current ComfyUI still overwrites keyframe cond latents with the ref latent
-    list when both payloads are present. The T8 sentinel then restores keyframe
-    tensors in that list while PackedLayout ignores the unknown ref kind.
-
-    The check is semantic (AST of extra_conds), not a brittle source substring, so
-    formatting or comments in ComfyUI no longer disable Hybrid.
+    Probe the native packing helper when present. Older builds assemble the
+    payload in extra_conds and may overwrite keyframes with refs; that path
+    needs the T8 sentinel, which PackedLayout ignores.
     """
-    sources = [src for src in (_live_extra_conds_source(), _installed_extra_conds_source()) if src]
     policy = "unknown"
-    for source in sources:
-        policy = classify_cond_video_latents_policy(source)
-        if policy != "unknown":
-            break
+    cond_latents = getattr(MiniMaxH3BaseModel, "_cond_latents", None)
+    if cond_latents is not None:
+        keyframe_video, ref_video, keyframe_audio, ref_audio = (object() for _ in range(4))
+        payload = cond_latents(
+            [{"latent": keyframe_video, "audio_latent": keyframe_audio}],
+            [{"latent": ref_video, "audio_latent": ref_audio}],
+        )
+        if (payload.get("cond_video_latents") == [keyframe_video, ref_video]
+                and payload.get("cond_audio_latents") == [keyframe_audio, ref_audio]):
+            policy = KEYFRAME_REF_CONCAT
+    else:
+        sources = [src for src in (_live_extra_conds_source(), _installed_extra_conds_source()) if src]
+        for source in sources:
+            policy = classify_cond_video_latents_policy(source)
+            if policy != "unknown":
+                break
 
     if policy == REFS_OVERWRITE:
         _assert_sentinel_is_ignored_by_packed_layout()
